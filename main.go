@@ -5,30 +5,27 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"strconv"
 	"sync"
 )
 
-type IPRateLimiter struct {
+type LimiterFactory func() limiter.RateLimiter
+
+type IPLimiterManager struct {
 	limiters map[string]limiter.RateLimiter
 	mu       sync.RWMutex
-	window   int64
-	limit    int
+	factory  LimiterFactory
 }
 
-func NewIPRateLimiter(window int64, limit int) *IPRateLimiter {
-	return &IPRateLimiter{
+func NewIPLimiterManager(factory LimiterFactory) *IPLimiterManager {
+	return &IPLimiterManager{
 		limiters: make(map[string]limiter.RateLimiter),
-		window:   window,
-		limit:    limit,
+		factory:  factory,
 	}
 }
-func (i *IPRateLimiter) Reset() {
-	i.mu.Lock()
-	defer i.mu.Unlock()
 
-	i.limiters = make(map[string]limiter.RateLimiter)
-}
-func (i *IPRateLimiter) GetLimiter(ip string) limiter.RateLimiter {
+func (i *IPLimiterManager) GetLimiter(ip string) limiter.RateLimiter {
 	i.mu.RLock()
 	lim, exists := i.limiters[ip]
 	i.mu.RUnlock()
@@ -44,7 +41,9 @@ func (i *IPRateLimiter) GetLimiter(ip string) limiter.RateLimiter {
 		return lim
 	}
 
-	lim = limiter.NewSlidingWindow(i.window, i.limit)
+	lim = i.factory()
+	//lim = limiter.NewSlidingWindow(i.window, i.limit)
+	//lim = limiter.NewTokenBucket(i.capacity, i.rate)
 	i.limiters[ip] = lim
 
 	return lim
@@ -58,7 +57,7 @@ func getClientIP(r *http.Request) string {
 	return host
 }
 
-func RateLimiterMiddleware(next http.Handler, ipLimiter *IPRateLimiter) http.Handler {
+func RateLimiterMiddleware(next http.Handler, ipLimiter *IPLimiterManager) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := getClientIP(r)
 		limiter := ipLimiter.GetLimiter(ip)
@@ -72,13 +71,36 @@ func RateLimiterMiddleware(next http.Handler, ipLimiter *IPRateLimiter) http.Han
 	})
 }
 func main() {
+	if len(os.Args) < 4 {
+		log.Fatal("Usage: go run main.go <function> <param1> <param2>")
+	}
+	algo := os.Args[1]
+	param1, _ := strconv.ParseInt(os.Args[2], 10, 64)
+	param2, _ := strconv.ParseInt(os.Args[3], 10, 64)
+
+	var factory LimiterFactory
+
+	switch algo {
+	case "tokenBucket":
+
+		factory = func() limiter.RateLimiter {
+			return limiter.NewTokenBucket(float64(param1), float64(param2))
+		}
+	case "slidingWindow":
+		factory = func() limiter.RateLimiter {
+			return limiter.NewSlidingWindow(param1, int(param2))
+		}
+	default:
+		log.Fatal("Algorithm Not implemted yet", algo)
+	}
+	ipLimiter := NewIPLimiterManager(factory)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte("Hey there\n"))
 	})
 
-	ipLimiter := NewIPRateLimiter(1, 3)
 	handler := RateLimiterMiddleware(mux, ipLimiter)
 
 	log.Println("Server starting on http://127.0.0.1:8080")

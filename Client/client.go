@@ -22,6 +22,6 @@ func main() {
 			color = "\033[31m" // Red for rejected
 		}
 		fmt.Printf("Request %2d: %sStatus %d\033[0m\n", i, color, res.StatusCode)
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 }
